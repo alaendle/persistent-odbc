@@ -20,7 +20,7 @@ sqliteMin3619 = Sqlite True
 --load up the dbmsMigration depending on the dbms then somehow pass in the partially apply if it is limitoffset-capable to dbmsLimitOffset
 
 data MigrationStrategy = MigrationStrategy {
-                            dbmsLimitOffset :: (Int,Int) -> Bool -> Text -> Text
+                            dbmsLimitOffset :: (Int,Int) -> Text -> Text
                            ,dbmsMigrate :: [EntityDef] -> (Text -> IO Statement) -> EntityDef -> IO (Either [Text] [(Bool, Text)])
                            ,dbmsInsertSql :: EntityDef -> [PersistValue] -> InsertSqlResult
                            ,dbmsEscapeFieldName :: FieldNameDB -> Text

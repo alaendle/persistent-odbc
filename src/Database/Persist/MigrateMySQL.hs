@@ -28,6 +28,7 @@ import qualified Data.Text.Encoding as T
 import Database.Persist.Sql
 import Database.Persist.ODBCTypes
 import Data.Acquire (with)
+import qualified Data.List.NonEmpty as NEL
 
 #if DEBUG
 import Debug.Trace
@@ -47,7 +48,7 @@ getMigrationStrategy dbtype@MySQL {} =
                            ,dbmsInsertSql=insertSql'
                            ,dbmsEscapeFieldName = T.pack . escapeDBName
                            ,dbmsEscapeTableName =
-                               T.pack . escapeDBName . entityDB
+                               T.pack . escapeDBName . getEntityDBName
                            ,dbmsEscapeRawName = T.pack . escapeDBName . FieldNameDB
                            ,dbmsType=dbtype
                           }
@@ -60,7 +61,7 @@ migrate' :: [EntityDef]
          -> EntityDef
          -> IO (Either [Text] [(Bool, Text)])
 migrate' allDefs getter val = do
-    let name = entityDB val
+    let name = getEntityDBName val
     (idClmn, old) <- getColumns getter val
     let (newcols, udefs, fdefs) =
             mkColumns allDefs val emptyBackendSpecificOverrides
@@ -77,8 +78,8 @@ migrate' allDefs getter val = do
       -- Nothing found, create everything
       ([], [], _) -> do
         let idtxt = case entityPrimary val of
-                Just pdef -> concat [" PRIMARY KEY (", intercalate "," $ map (escapeDBName . fieldDB) $ compositeFields pdef, ")"]
-                Nothing   -> concat [escapeDBName $ fieldDB $ entityId val, " bigint NOT NULL AUTO_INCREMENT PRIMARY KEY"]
+                Just pdef -> concat [" PRIMARY KEY (", intercalate "," $ map (escapeDBName . fieldDB) $ NEL.toList $ compositeFields pdef, ")"]
+                Nothing   -> concat [escapeDBName $ fieldDB (let EntityIdField f = getEntityId val in f), " bigint NOT NULL AUTO_INCREMENT PRIMARY KEY"]
 
         let addTable = AddTable $ concat
                             -- Lower case e: see Database.Persist.Sql.Migration
@@ -131,8 +132,8 @@ findTypeOfColumn allDefs name col =
                    show col ++ " on table " ++ show name ++
                    " (allDefs = " ++ show allDefs ++ ")")
           ((,) col) $ do
-            entDef   <- find ((== name) . entityDB) allDefs
-            fieldDef <- find ((== col)  . fieldDB) (entityFields entDef)
+            entDef   <- find ((== name) . getEntityDBName) allDefs
+            fieldDef <- find ((== col)  . fieldDB) (getEntityFields entDef)
             return (fieldType fieldDef)
 
 
@@ -144,8 +145,8 @@ addReference allDefs fkeyname reftable cname = tracex ("\n\naddreference cname="
       id_ = maybe (error $ "Could not find ID of entity " ++ show reftable
                          ++ " (allDefs = " ++ show allDefs ++ ")")
                   id $ do
-                    entDef <- find ((== reftable) . entityDB) allDefs
-                    return (fieldDB $ entityId entDef)
+                    entDef <- find ((== reftable) . getEntityDBName) allDefs
+                    return (fieldDB (let EntityIdField f = getEntityId entDef in f))
 
 data AlterColumn =
           Change FieldNameDB Column
@@ -166,7 +167,7 @@ data AlterDB = AddTable String
              | AlterTable EntityNameDB AlterTable
 
 udToPair :: UniqueDef -> (ConstraintNameDB, [FieldNameDB])
-udToPair ud = (uniqueDBName ud, map snd $ uniqueFields ud)
+udToPair ud = (uniqueDBName ud, map snd $ NEL.toList $ uniqueFields ud)
 
 ----------------------------------------------------------------------
 
@@ -228,14 +229,14 @@ getColumns getter def = do
     -- Return both
     return (ids, cs ++ us)
   where
-    vals = [ PersistText $ unEntityNameDB $ entityDB def
-           , PersistText $ unFieldNameDB $ fieldDB $ entityId def ]
+    vals = [ PersistText $ unEntityNameDB $ getEntityDBName def
+           , PersistText $ unFieldNameDB $ fieldDB (let EntityIdField f = getEntityId def in f) ]
 
     helperClmns = CL.mapM getIt .| CL.consume
         where
           getIt = fmap (either Left (Right . Left)) .
                   liftIO .
-                  getColumn getter (entityDB def)
+                  getColumn getter (getEntityDBName def)
 
     helperCntrs = do
       let check [ PersistByteString cntrName
@@ -618,21 +619,21 @@ insertSql' ent vals =
       ISRManyKeys sql vals
         where sql = pack $ concat
                 [ "INSERT INTO "
-                , escapeDBName $ entityDB ent
+                , escapeDBName $ getEntityDBName ent
                 , "("
-                , intercalate "," $ map (escapeDBName . fieldDB) $ entityFields ent
+                , intercalate "," $ map (escapeDBName . fieldDB) $ getEntityFields ent
                 , ") VALUES("
-                , intercalate "," (map (const "?") $ entityFields ent)
+                , intercalate "," (map (const "?") $ getEntityFields ent)
                 , ")"
                 ]
     Nothing -> ISRInsertGet doInsert "SELECT LAST_INSERT_ID()"
      where
       doInsert = pack $ concat
         [ "INSERT INTO "
-        , escapeDBName $ entityDB ent
+        , escapeDBName $ getEntityDBName ent
         , "("
-        , intercalate "," $ map (escapeDBName . fieldDB) $ entityFields ent
+        , intercalate "," $ map (escapeDBName . fieldDB) $ getEntityFields ent
         , ") VALUES("
-        , intercalate "," (map (const "?") $ entityFields ent)
+        , intercalate "," (map (const "?") $ getEntityFields ent)
         , ")"
         ]

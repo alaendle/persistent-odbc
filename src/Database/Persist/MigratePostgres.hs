@@ -12,6 +12,7 @@ module Database.Persist.MigratePostgres
     ) where
 
 import Database.Persist.Sql
+import Database.Persist.EntityDef.Internal
 import Control.Monad.IO.Class (MonadIO (..))
 import qualified Data.Text as T
 import Data.Text (pack,Text)
@@ -23,6 +24,7 @@ import Data.Function (on)
 import Data.Conduit (connect, (.|))
 import qualified Data.Conduit.List as CL
 import Data.Maybe (mapMaybe)
+import qualified Data.List.NonEmpty as NEL
 
 import qualified Data.Text.Encoding as T
 
@@ -69,8 +71,8 @@ migrate' allDefs getter val = fmap (fmap $ map showAlterDb) $ do
             if null old
                 then do
                     let idtxt = case entityPrimary val of
-                                  Just pdef -> concat [" PRIMARY KEY (", intercalate "," $ map (T.unpack . escape . fieldDB) $ compositeFields pdef, ")"]
-                                  Nothing   -> concat [T.unpack $ escape $ fieldDB $ entityId val
+                                  Just pdef -> concat [" PRIMARY KEY (", intercalate "," $ map (T.unpack . escape . fieldDB) $ NEL.toList $ compositeFields pdef, ")"]
+                                  Nothing   -> concat [T.unpack $ escape $ let EntityIdField f = getEntityId val in fieldDB f
                                         , " SERIAL PRIMARY KEY UNIQUE"]
                     let addTable = AddTable $ concat
                             -- Lower case e: see Database.Persist.Sql.Migration
@@ -137,7 +139,7 @@ getColumns getter def = do
     stmt <- getter $ pack sqlv
     let vals =
             [ PersistText $ unEntityNameDB $ entityDB def
-            , PersistText $ unFieldNameDB $ fieldDB $ entityId def
+            , PersistText $ unFieldNameDB $ let EntityIdField f = getEntityId def in fieldDB f
             ]
     cs <- with (stmtQuery stmt vals) (`connect` helperClmns)
     let sqlc=concat ["SELECT "
@@ -340,7 +342,7 @@ findAlters defs tablename col@(Column name isNull sqltype def _generated _defCon
                     let a = crConstraintName colRef in
                     tracex ("\n\n\n33333 findAlters adding fkey defConstraintName'="++show defConstraintName' ++" name="++show name++" tname="++show tname++" a="++show a++" tablename="++show tablename++"\n\n\n") $
                                            case find ((==tname) . entityDB) defs of
-                                                Just refdef -> [AddReference tname a [name] [fieldDB $ entityId refdef]]
+                                                Just refdef -> [AddReference tname a [name] [let EntityIdField f = getEntityId refdef in fieldDB f]]
                                                 Nothing -> error $ "could not find the entityDef for reftable[" ++ show tname ++ "]"
                 modRef = tracex ("modType: sqltype[" ++ show sqltype ++ "] sqltype'[" ++ show sqltype' ++ "] name=" ++ show name) $
                     if fmap crConstraintName ref == fmap crConstraintName ref'
@@ -391,7 +393,7 @@ getAddReference allDefs table reftable cname ref =
                             id_ = maybe (error $ "Could not find ID of entity " ++ show reftable)
                                         id $ do
                                           entDef <- find ((== reftable) . entityDB) allDefs
-                                          return (fieldDB $ entityId entDef)
+                                          return $ let EntityIdField f = getEntityId entDef in fieldDB f
 
 
 showColumn :: Column -> String
@@ -549,7 +551,7 @@ refName (EntityNameDB table) (FieldNameDB column) =
     ConstraintNameDB $ T.concat [table, "_", column, "_fkey"]
 
 udToPair :: UniqueDef -> (ConstraintNameDB, [FieldNameDB])
-udToPair ud = (uniqueDBName ud, map snd $ uniqueFields ud)
+udToPair ud = (uniqueDBName ud, map snd $ NEL.toList $ uniqueFields ud)
 
 insertSql' :: EntityDef -> [PersistValue] -> InsertSqlResult
 insertSql' ent vals = tracex ("\n\n\nGBTEST " ++ show (entityFields ent) ++ "\n\n\n") $
@@ -574,5 +576,5 @@ insertSql' ent vals = tracex ("\n\n\nGBTEST " ++ show (entityFields ent) ++ "\n\
         , ") VALUES("
         , intercalate "," (map (const "?") $ entityFields ent)
         , ") RETURNING "
-        , T.unpack $ escape $ fieldDB $ entityId ent
+        , T.unpack $ escape $ let EntityIdField f = getEntityId ent in fieldDB f
         ]

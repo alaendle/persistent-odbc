@@ -51,6 +51,7 @@ import Data.Conduit
 import Database.Persist.ODBCTypes
 import qualified Data.List as L
 import Data.Acquire (Acquire, mkAcquire)
+import Database.Persist.SqlBackend (MkSqlBackendArgs(..), mkSqlBackend)
 -- | An @HDBC-odbc@ connection string.  A simple example of connection
 -- string would be @DSN=hdbctest1@.
 type ConnectionString = String
@@ -127,13 +128,11 @@ openSimpleConn logFunc mdbtype conn = do
               Just dbtype -> getMigrationStrategy dbtype
 
     smap <- newIORef Map.empty
-    return SqlBackend
+    return $ mkSqlBackend MkSqlBackendArgs
         { connLogFunc       = logFunc
         , connPrepare       = prepare' conn
         , connStmtMap       = smap
         , connInsertSql     = dbmsInsertSql mig
-        , connInsertManySql = Nothing
-        , connRepsertManySql = Nothing
         , connClose         = O.disconnect conn
         , connMigrateSql    = dbmsMigrate mig
         , connBegin         = (const . const)
@@ -148,9 +147,6 @@ openSimpleConn logFunc mdbtype conn = do
         , connNoLimit       = "" -- esqueleto uses this but needs to use connLimitOffset then we can dump this field
         , connRDBMS         = T.pack $ show (dbmsType mig)
         , connLimitOffset   = dbmsLimitOffset mig
-        , connMaxParams     = Nothing
-        , connUpsertSql     = Nothing
-        , connPutManySql     = Nothing
         }
 -- | Choose the migration strategy based on the user provided database type
 getMigrationStrategy :: DBType -> MigrationStrategy

@@ -27,6 +27,7 @@ import Data.Monoid ((<>))
 import Database.Persist.Sql
 import Database.Persist.ODBCTypes
 import Data.Acquire (with)
+import qualified Data.List.NonEmpty as NEL
 
 #if DEBUG
 import Debug.Trace
@@ -44,7 +45,7 @@ getMigrationStrategy dbtype@Oracle { oracle12c=ok} =
                            ,dbmsMigrate=migrate'
                            ,dbmsInsertSql=insertSql'
                            ,dbmsEscapeFieldName = T.pack . escapeDBName
-                           ,dbmsEscapeTableName = T.pack . escapeDBName . entityDB
+                           ,dbmsEscapeTableName = T.pack . escapeDBName . getEntityDBName
                            ,dbmsEscapeRawName = T.pack . escapeDBName . FieldNameDB
                            ,dbmsType=dbtype
                           }
@@ -56,7 +57,7 @@ migrate' :: [EntityDef]
          -> EntityDef
          -> IO (Either [Text] [(Bool, Text)])
 migrate' allDefs getter val = do
-    let name = entityDB val
+    let name = getEntityDBName val
     (idClmn, old, mseq) <- getColumns getter val
     let (newcols, udefs, fdefs) =
             mkColumns allDefs val emptyBackendSpecificOverrides
@@ -70,8 +71,8 @@ migrate' allDefs getter val = do
       -- Nothing found, create everything
       ([], [], _, _) -> do
         let idtxt = case entityPrimary val of
-                      Just pdef -> " CONSTRAINT " <> escapeDBName (pkeyName (entityDB val)) <> " PRIMARY KEY (" <> (intercalate "," $ map (escapeDBName . fieldDB) $ compositeFields pdef) <> ")"
-                      Nothing -> concat [escapeDBName $ fieldDB $ entityId val, " NUMBER NOT NULL PRIMARY KEY "]
+                      Just pdef -> " CONSTRAINT " <> escapeDBName (pkeyName (getEntityDBName val)) <> " PRIMARY KEY (" <> (intercalate "," $ map (escapeDBName . fieldDB) $ NEL.toList $ compositeFields pdef) <> ")"
+                      Nothing -> concat [escapeDBName $ let EntityIdField f = getEntityId val in fieldDB f, " NUMBER NOT NULL PRIMARY KEY "]
         let addTable = AddTable $ concat
                             -- Lower case e: see Database.Persist.Sql.Migration
                 [ "CREATe TABLE "
@@ -123,8 +124,8 @@ findTypeOfColumn allDefs name col =
                    show col ++ " on table " ++ show name ++
                    " (allDefs = " ++ show allDefs ++ ")")
           ((,) col) $ do
-            entDef   <- find ((== name) . entityDB) allDefs
-            fieldDef <- find ((== col)  . fieldDB) (entityFields entDef)
+            entDef   <- find ((== name) . getEntityDBName) allDefs
+            fieldDef <- find ((== col)  . fieldDB) (getEntityFields entDef)
             return (fieldType fieldDef)
 
 
@@ -136,8 +137,8 @@ addReference allDefs fkeyname reftable cname = tracex ("\n\naddreference cname="
       id_ = maybe (error $ "Could not find ID of entity " ++ show reftable
                          ++ " (allDefs = " ++ show allDefs ++ ")")
                   id $ do
-                    entDef <- find ((== reftable) . entityDB) allDefs
-                    return (fieldDB $ entityId entDef)
+                    entDef <- find ((== reftable) . getEntityDBName) allDefs
+                    return (let EntityIdField f = getEntityId entDef in fieldDB f)
 
 data AlterColumn =
           Change Column
@@ -159,7 +160,7 @@ data AlterDB = AddTable String
              | AddSequence String
 
 udToPair :: UniqueDef -> (ConstraintNameDB, [FieldNameDB])
-udToPair ud = (uniqueDBName ud, map snd $ uniqueFields ud)
+udToPair ud = (uniqueDBName ud, map snd $ NEL.toList $ uniqueFields ud)
 
 ----------------------------------------------------------------------
 
@@ -189,7 +190,7 @@ getColumns getter def = do
     stmtSeq <- getter $ T.concat ["SELECT sequence_name "
                           ,"FROM user_sequences "
                           ,"WHERE sequence_name   = ?"]
-    seqlist <- with (stmtQuery stmtSeq [PersistText $ getSeqNameUnescaped $ entityDB def]) (`connect` CL.consume)
+    seqlist <- with (stmtQuery stmtSeq [PersistText $ getSeqNameUnescaped $ getEntityDBName def]) (`connect` CL.consume)
     --liftIO $ putStrLn $ "seqlist=" ++ show seqlist
 
     -- Find out all columns.
@@ -225,14 +226,14 @@ getColumns getter def = do
     listAsMaybe [[x]] = Just x
     listAsMaybe xs = error $ "returned to many sequences xs=" ++ show xs
 
-    vals = [ PersistText $ unEntityNameDB $ entityDB def
-           , PersistText $ unFieldNameDB $ fieldDB $ entityId def ]
+    vals = [ PersistText $ unEntityNameDB $ getEntityDBName def
+           , PersistText $ unFieldNameDB $ let EntityIdField f = getEntityId def in fieldDB f ]
 
     helperClmns = CL.mapM getIt .| CL.consume
         where
           getIt = fmap (either Left (Right . Left)) .
                   liftIO .
-                  getColumn getter (entityDB def)
+                  getColumn getter (getEntityDBName def)
 
     helperCntrs = do
       let check [ PersistByteString cntrName
@@ -633,26 +634,26 @@ insertSql' ent vals =
       ISRManyKeys sql vals
         where sql = pack $ concat
                 [ "INSERT INTO "
-                , escapeDBName $ entityDB ent
+                , escapeDBName $ getEntityDBName ent
                 , "("
-                , intercalate "," $ map (escapeDBName . fieldDB) $ entityFields ent
+                , intercalate "," $ map (escapeDBName . fieldDB) $ getEntityFields ent
                 , ") VALUES("
-                , intercalate "," (map (const "?") $ entityFields ent)
+                , intercalate "," (map (const "?") $ getEntityFields ent)
                 , ")"
                 ]
-    Nothing -> ISRInsertGet doInsert $ T.pack ("select cast(" ++ getSeqNameEscaped (entityDB ent) ++ ".currval as number) from dual")
+    Nothing -> ISRInsertGet doInsert $ T.pack ("select cast(" ++ getSeqNameEscaped (getEntityDBName ent) ++ ".currval as number) from dual")
      where
       doInsert = pack $ concat
         [ "INSERT INTO "
-        , escapeDBName $ entityDB ent
+        , escapeDBName $ getEntityDBName ent
         , "("
-        , escapeDBName $ fieldDB $ entityId ent
-        , if null (entityFields ent) then "" else ","
-        , intercalate "," $ map (escapeDBName . fieldDB) $ entityFields ent
+        , escapeDBName $ let EntityIdField f = getEntityId ent in fieldDB f
+        , if null (getEntityFields ent) then "" else ","
+        , intercalate "," $ map (escapeDBName . fieldDB) $ getEntityFields ent
         , ") VALUES("
-        , getSeqNameEscaped (entityDB ent) ++ ".nextval"
-        , if null (entityFields ent) then "" else ","
-        , intercalate "," (map (const "?") $ entityFields ent)
+        , getSeqNameEscaped (getEntityDBName ent) ++ ".nextval"
+        , if null (getEntityFields ent) then "" else ","
+        , intercalate "," (map (const "?") $ getEntityFields ent)
         , ")"
         ]
 
@@ -662,9 +663,9 @@ getSeqNameEscaped d = escapeDBName $ ConstraintNameDB $ getSeqNameUnescaped d
 getSeqNameUnescaped :: EntityNameDB -> Text
 getSeqNameUnescaped (EntityNameDB s) = "seq_" <> s <> "_id"
 
-limitOffset :: Bool -> (Int,Int) -> Bool -> Text -> Text
-limitOffset oracle12c' (limit,offset) hasOrder sql
+limitOffset :: Bool -> (Int,Int) -> Text -> Text
+limitOffset oracle12c' (limit,offset) sql
    | limit==0 && offset==0 = sql
-   | oracle12c' && hasOrder && limit==0 = sql <> " offset " <> T.pack (show offset) <> " rows"
-   | oracle12c' && hasOrder = sql <> " offset " <> T.pack (show offset) <> " rows fetch next " <> T.pack (show limit) <> " rows only"
+   | oracle12c' && limit==0 = sql <> " offset " <> T.pack (show offset) <> " rows"
+   | oracle12c' = sql <> " offset " <> T.pack (show offset) <> " rows fetch next " <> T.pack (show limit) <> " rows only"
    | otherwise = error $ "Oracle does not support limit and offset until Oracle 12c sql=" ++ T.unpack sql

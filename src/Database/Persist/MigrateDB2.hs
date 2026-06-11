@@ -27,15 +27,16 @@ import qualified Data.Text.Encoding as T
 import Database.Persist.Sql
 import Database.Persist.ODBCTypes
 import Data.Acquire (with)
+import qualified Data.List.NonEmpty as NEL
 
-#if DEBUG
-import Debug.Trace
-tracex :: String -> a -> a
-tracex = trace
-#else
+
+
+
+
+
 tracex :: String -> a -> a
 tracex _ b = b
-#endif
+
 
 getMigrationStrategy :: DBType -> MigrationStrategy
 getMigrationStrategy dbtype@DB2 {} =
@@ -44,7 +45,7 @@ getMigrationStrategy dbtype@DB2 {} =
                            ,dbmsMigrate=migrate'
                            ,dbmsInsertSql=insertSql'
                            ,dbmsEscapeFieldName = T.pack . escapeDBName
-                           ,dbmsEscapeTableName = T.pack . escapeDBName . entityDB
+                           ,dbmsEscapeTableName = T.pack . escapeDBName . getEntityDBName
                            ,dbmsEscapeRawName = T.pack . escapeDBName . FieldNameDB
                            ,dbmsType=dbtype
                           }
@@ -57,7 +58,7 @@ migrate' :: [EntityDef]
          -> EntityDef
          -> IO (Either [Text] [(Bool, Text)])
 migrate' allDefs getter val = do
-    let name = entityDB val
+    let name = getEntityDBName val
     (idClmn, old) <- getColumns getter val
     let (newcols, udefs, fdefs) =
             mkColumns allDefs val emptyBackendSpecificOverrides
@@ -75,9 +76,9 @@ migrate' allDefs getter val = do
       ([], [], _) -> do
         let idtxt = case entityPrimary val of
                 Just pdef -> tracex ("found it!!! val=" ++ show val) $
-                              concat [" CONSTRAINT ", escapeDBName (pkeyName (entityDB val)), " PRIMARY KEY (", intercalate "," $ map (escapeDBName . fieldDB) $ compositeFields pdef, ")"]
+                              concat [" CONSTRAINT ", escapeDBName (pkeyName (getEntityDBName val)), " PRIMARY KEY (", intercalate "," $ map (escapeDBName . fieldDB) $ NEL.toList $ compositeFields pdef, ")"]
                 Nothing   -> tracex ("not found val=" ++ show val) $
-                              concat [escapeDBName $ fieldDB $ entityId val
+                              concat [escapeDBName $ fieldDB $ let EntityIdField f = getEntityId val in f
                             , " SMALLINT NOT NULL GENERATED ALWAYS AS IDENTITY (START WITH 1, INCREMENT BY 1) PRIMARY KEY "]
         let addTable = AddTable $ concat
                 -- Lower case e: see Database.Persist.Sql.Migration
@@ -133,8 +134,8 @@ findTypeOfColumn allDefs name col =
                    show col ++ " on table " ++ show name ++
                    " (allDefs = " ++ show allDefs ++ ")")
           ((,) col) $ do
-            entDef   <- find ((== name) . entityDB) allDefs
-            fieldDef <- find ((== col)  . fieldDB) (entityFields entDef)
+            entDef   <- find ((== name) . getEntityDBName) allDefs
+            fieldDef <- find ((== col)  . fieldDB) (getEntityFields entDef)
             return (fieldType fieldDef)
 
 
@@ -146,8 +147,8 @@ addReference allDefs fkeyname reftable cname = tracex ("\n\naddreference cname="
       id_ = maybe (error $ "Could not find ID of entity " ++ show reftable
                          ++ " (allDefs = " ++ show allDefs ++ ")")
                   id $ do
-                    entDef <- find ((== reftable) . entityDB) allDefs
-                    return (fieldDB (entityId entDef))
+                    entDef <- find ((== reftable) . getEntityDBName) allDefs
+                    return (fieldDB (let EntityIdField f = getEntityId entDef in f))
 
 data AlterColumn =
           Change FieldNameDB Column
@@ -170,7 +171,7 @@ data AlterDB = AddTable String
              | AlterTable EntityNameDB AlterTable
 
 udToPair :: UniqueDef -> (ConstraintNameDB, [FieldNameDB])
-udToPair ud = (uniqueDBName ud, map snd $ uniqueFields ud)
+udToPair ud = (uniqueDBName ud, map snd $ NEL.toList $ uniqueFields ud)
 
 ----------------------------------------------------------------------
 
@@ -249,14 +250,14 @@ getColumns getter def = do
     -- Return both
     return (ids, cs ++ us)
   where
-    vals = [ PersistText $ unEntityNameDB $ entityDB def
-           , PersistText $ unFieldNameDB $ fieldDB $ entityId def ]
+    vals = [ PersistText $ unEntityNameDB $ getEntityDBName def
+           , PersistText $ unFieldNameDB $ let EntityIdField f = getEntityId def in fieldDB f ]
 
     helperClmns = CL.mapM getIt .| CL.consume
         where
-          getIt = fmap (either Left (Right . Left)) .
+          getIt = fmap (fmap Left) .
                   liftIO .
-                  getColumn getter (entityDB def)
+                  getColumn getter (getEntityDBName def)
 
     helperCntrs = do
       let check [ PersistByteString cntrName
@@ -636,11 +637,11 @@ insertSql' ent vals =
       ISRManyKeys sql vals
         where sql = pack $ concat
                 [ "INSERT INTO "
-                , escapeDBName $ entityDB ent
+                , escapeDBName $ getEntityDBName ent
                 , "("
-                , intercalate "," $ map (escapeDBName . fieldDB) $ entityFields ent
+                , intercalate "," $ map (escapeDBName . fieldDB) $ getEntityFields ent
                 , ") VALUES("
-                , intercalate "," (map (const "?") $ entityFields ent)
+                , intercalate "," (map (const "?") $ getEntityFields ent)
                 , ")"
                 ]
     Nothing ->
@@ -648,11 +649,11 @@ insertSql' ent vals =
       where
         doInsert = pack $ concat
           [ "INSERT INTO "
-          , escapeDBName $ entityDB ent
+          , escapeDBName $ getEntityDBName ent
           , "("
-          , intercalate "," $ map (escapeDBName . fieldDB) $ entityFields ent
+          , intercalate "," $ map (escapeDBName . fieldDB) $ getEntityFields ent
           , ") VALUES("
-          , intercalate "," $ zipWith doValue (entityFields ent) vals
+          , intercalate "," $ zipWith doValue (getEntityFields ent) vals
           , ")"
           ]
         doValue f@FieldDef { fieldSqlType = SqlBlob } PersistNull = error $ "persistent-odbc db2 currently doesn't support inserting nulls in a blob field f=" ++ show f -- tracex "\n\nin blob with null\n\n" "iif(? is null, convert(varbinary(max), cast ('' as nvarchar(max))), convert(varbinary(max), cast ('' as nvarchar(max))))"

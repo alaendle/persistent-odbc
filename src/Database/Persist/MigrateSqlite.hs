@@ -20,6 +20,7 @@ import Database.Persist.Sql
 import Database.Persist.ODBCTypes
 import Data.Acquire (with)
 import Data.Monoid ((<>))
+import qualified Data.List.NonEmpty as NEL
 
 getMigrationStrategy :: DBType -> MigrationStrategy
 getMigrationStrategy dbtype@Sqlite { sqlite3619 = _fksupport } =
@@ -28,7 +29,7 @@ getMigrationStrategy dbtype@Sqlite { sqlite3619 = _fksupport } =
                            ,dbmsMigrate=migrate'
                            ,dbmsInsertSql=insertSql'
                            ,dbmsEscapeFieldName = escape
-                           ,dbmsEscapeTableName = escape . entityDB
+                           ,dbmsEscapeTableName = escape . getEntityDBName
                            ,dbmsEscapeRawName = escape . FieldNameDB
                            ,dbmsType=dbtype
                           }
@@ -41,11 +42,11 @@ insertSql' ent vals =
       ISRManyKeys sql vals
         where sql = pack $ concat
                 [ "INSERT INTO "
-                , escape' $ entityDB ent
+                , escape' $ getEntityDBName ent
                 , "("
-                , intercalate "," $ map (escape' . fieldDB) $ entityFields ent
+                , intercalate "," $ map (escape' . fieldDB) $ getEntityFields ent
                 , ") VALUES("
-                , intercalate "," (map (const "?") $ entityFields ent)
+                , intercalate "," (map (const "?") $ getEntityFields ent)
                 , ")"
                 ]
     Nothing -> ISRInsertGet (pack ins) sel
@@ -53,11 +54,11 @@ insertSql' ent vals =
         sel = "SELECT last_insert_rowid()"
         ins = concat
             [ "INSERT INTO "
-            , escape' $ entityDB ent
+            , escape' $ getEntityDBName ent
             , "("
-            , intercalate "," $ map (escape' . fieldDB) $ entityFields ent
+            , intercalate "," $ map (escape' . fieldDB) $ getEntityFields ent
             , ") VALUES("
-            , intercalate "," (map (const "?") $ entityFields ent)
+            , intercalate "," (map (const "?") $ getEntityFields ent)
             , ")"
             ]
 
@@ -95,7 +96,7 @@ migrate' allDefs getter val = do
                     return $ Right sql
   where
     def = val
-    table = entityDB def
+    table = getEntityDBName def
     go = do
         x <- CL.head
         case x of
@@ -110,7 +111,7 @@ safeToRemove :: EntityDef -> FieldNameDB -> Bool
 safeToRemove def colName
     = any (elem FieldAttrSafeToRemove . fieldAttrs)
     $ filter ((== colName) . fieldDB)
-    $ entityFields def
+    $ getEntityFields def
 
 getCopyTable :: [EntityDef]
              -> (Text -> IO Statement)
@@ -122,7 +123,7 @@ getCopyTable allDefs getter def = do
     let oldCols = map FieldNameDB $ filter (/= "id") oldCols' -- need to update for table id attribute ?
     let newCols = filter (not . safeToRemove def) $ map cName cols
     let common = filter (`elem` oldCols) newCols
-    let id_ = fieldDB (entityId def)
+    let id_ = fieldDB (let EntityIdField f = getEntityId def in f)
     return [ (False, tmpSql)
            , (False, copyToTemp $ id_ : common)
            , (common /= filter (not . safeToRemove def) oldCols, dropOld)
@@ -139,12 +140,12 @@ getCopyTable allDefs getter def = do
                 names <- getCols
                 return $ name : names
             Just y -> error $ "Invalid result from PRAGMA table_info: " ++ show y
-    table = entityDB def
+    table = getEntityDBName def
     tableTmp = EntityNameDB $ unEntityNameDB table <> "_backup"
     (cols, uniqs, _) = mkColumns allDefs def emptyBackendSpecificOverrides
     cols' = filter (not . safeToRemove def . cName) cols
     newSql = mkCreateTable False def (cols', uniqs)
-    tmpSql = mkCreateTable True def { entityDB = tableTmp } (cols', uniqs)
+    tmpSql = mkCreateTable True (setEntityDBName tableTmp def) (cols', uniqs)
     dropTmp = "DROP TABLE " <> escape tableTmp
     dropOld = "DROP TABLE " <> escape table
     copyToTemp common = T.concat
@@ -178,12 +179,12 @@ mkCreateTable isTemp entity (cols, uniqs) =
         [ "CREATE"
         , if isTemp then " TEMP" else ""
         , " TABLE "
-        , escape $ entityDB entity
+        , escape $ getEntityDBName entity
         , "("
         , T.drop 1 $ T.concat $ map sqlColumn cols
         , ", PRIMARY KEY "
         , "("
-        , T.intercalate "," $ map (escape . fieldDB) $ compositeFields pdef
+        , T.intercalate "," $ map (escape . fieldDB) $ NEL.toList $ compositeFields pdef
         , ")"
         , ")"
         ]
@@ -191,13 +192,13 @@ mkCreateTable isTemp entity (cols, uniqs) =
         [ "CREATE"
         , if isTemp then " TEMP" else ""
         , " TABLE "
-        , escape $ entityDB entity
+        , escape $ getEntityDBName entity
         , "("
-        , escape $ fieldDB (entityId entity)
+        , escape $ fieldDB (let EntityIdField f = getEntityId entity in f)
         , " "
-        , showSqlType $ fieldSqlType $ entityId entity
+        , showSqlType $ fieldSqlType $ let EntityIdField f = getEntityId entity in f
         ," PRIMARY KEY"
-        , mayDefault $ defaultAttribute $ fieldAttrs $ entityId entity
+        , mayDefault $ defaultAttribute $ fieldAttrs $ let EntityIdField f = getEntityId entity in f
         , T.concat $ map sqlColumn cols
         , T.concat $ map sqlUnique uniqs
         , ")"
@@ -228,7 +229,7 @@ sqlUnique (UniqueDef _ cname cols _) = T.concat
     [ ",CONSTRAINT "
     , escape cname
     , " UNIQUE ("
-    , T.intercalate "," $ map (escape . snd) cols
+    , T.intercalate "," $ map (escape . snd) (NEL.toList cols)
     , ")"
     ]
 
