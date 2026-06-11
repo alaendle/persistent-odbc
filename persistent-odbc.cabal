@@ -1,6 +1,6 @@
 cabal-version: 1.12
 name:               persistent-odbc
-version:            0.2.1.1
+version:            0.3
 synopsis:           Backend for the persistent library using ODBC
 license:            MIT
 license-file:       LICENSE
@@ -51,8 +51,8 @@ library
                     , HDBC-odbc     >= 2.6.0.0
                     , monad-logger
                     , resourcet
-                    , persistent-template >= 2.6.0 && < 2.8.3
-                    , persistent    >= 2.6.0 && < 2.11
+                    , persistent-template >= 2.6.0 && < 2.13
+                    , persistent    >= 2.12 && < 2.13
                     , bytestring
 
 
@@ -79,8 +79,8 @@ Executable TestODBC
                     , HDBC-odbc     >= 2.6.0.0
                     , monad-logger
                     , resourcet
-                    , persistent-template >= 2.6.0 && < 2.8.3
-                    , persistent    >= 2.6.0 && < 2.11
+                    , persistent-template >= 2.6.0 && < 2.13
+                    , persistent    >= 2.12 && < 2.13
                     , bytestring
   else
       buildable: False
@@ -91,4 +91,4 @@ Executable TestODBC
 
 source-repository head
   type:     git
-  location: git://github.com/gbwey/persistent-odbc.git
+  location: https://github.com/gbwey/persistent-odbc
